@@ -26,6 +26,31 @@ function A.FormatReply(c,text)
  if not text:find("%S") then return "" end
  return prefix..text
 end
+-- 讨水 / 收水感谢词库：本地随机，不调用 AI，点下去就能发。
+local WATER_ASK_LINES={
+  "法师，分点水呗，本鲸都快渴成鱼干了。",
+  "有法力水吗，匀我一瓶，回头分你鱼干。",
+  "喂，法师，给点水。别问，问了就是渴了。",
+  "会搓水吧？来两瓶，我尾巴都划累了。",
+  "能把水搓出来吧？那我就不客气了。",
+  "饿着还能打，渴了是真不行，给瓶水呗。",
+}
+local WATER_THANKS_LINES={
+  "水收到了，算你靠谱。下次还找你。",
+  "哟，还真给了。谢啦，本鲸记着。",
+  "这水够劲，谢了。回头分你鱼干。",
+  "行，水我收下了，客气话就不说了。",
+  "痛快，就喜欢你这种。谢了。",
+  "咕噜咕噜——活了。你这人不错。",
+}
+
+local function pickWaterLine(lines,key)
+  if #lines==1 then return lines[1] end
+  local idx=math.random(1,#lines)
+  if A[key]==idx then idx=idx%#lines+1 end
+  A[key]=idx
+  return lines[idx]
+end
 -- Manual, local action: no AI request, no pending-reply mutation, no retry timer.
 function A.AskTargetForWater()
  local function feedback(message)
@@ -45,7 +70,7 @@ function A.AskTargetForWater()
   return name.."-"..realm
  end)
  if not ok or not target then feedback("讨水未发送：请先选中一位友方法师玩家（不能是自己）。");return false end
- local message=A.FormatReply({type="WHISPER"},"法师，分我点水呗，鲸鲸都快渴扁了，谢谢啦！")
+ local message=A.FormatReply({type="WHISPER"},pickWaterLine(WATER_ASK_LINES,"waterAskLast"))
  local sent,err=pcall(SendChatMessage,message,"WHISPER",nil,target)
  if not sent then feedback("讨水发送失败："..clean(err));return false end
  if A.MasterAutoEnabled() and A.db.waterThanksAuto then A.waterRequests=A.waterRequests or {}; A.waterRequests[target:lower():gsub("%s","")]={target=target} end
@@ -104,7 +129,7 @@ function A.WaterTradeEvent(event,...)
   A.waterTrade=nil
   if not trade.accepted or not trade.water or not A.waterRequests or A.waterRequests[trade.key]~=trade.request then return end
   A.waterRequests[trade.key]=nil -- consume before native send; duplicate events never resend
-  local text=A.FormatReply({type="WHISPER"},"水收到啦，谢谢你！哼，鲸鲸记你这个人情。")
+  local text=A.FormatReply({type="WHISPER"},pickWaterLine(WATER_THANKS_LINES,"waterThanksLast"))
   local ok,err=pcall(SendChatMessage,text,"WHISPER",nil,trade.target)
   A.waterDetail=ok and ("已向 "..trade.target.." 提交收水感谢，请以聊天记录为准。") or ("收水感谢发送失败："..clean(err))
   A.detail=A.waterDetail
@@ -235,6 +260,54 @@ function A.AllowAuto()
  if A.db.lastAttempt and now-A.db.lastAttempt<A.db.cooldown then return false,"冷却中",math.ceil(A.db.cooldown-(now-A.db.lastAttempt)) end
  return true
 end
+function A.IsPartyChat(typ)
+ return typ=="PARTY" or typ=="INSTANCE_CHAT"
+end
+-- The bridge counts JSON bytes, not glyphs. Chat has already had controls removed.
+-- On overflow keep complete UTF-8 characters at both ends, favoring the final question.
+function A.FitPartyText(s,budget)
+ if #s*2<=budget then return s end
+ local _,extra=s:gsub('["\\]',"")
+ if #s+extra<=budget then return s end
+ local mark="…"
+ if budget<#mark then return "" end
+ budget=budget-#mark
+ local head=math.floor(budget*.4)
+ local function cost(i,j)
+  local b=s:byte(i)
+  return j-i+1+((b==34 or b==92) and 1 or 0)
+ end
+ local i,used=1,0
+ while i<=#s do
+  local j=i
+  while j<#s and s:byte(j+1)>=128 and s:byte(j+1)<192 do j=j+1 end
+  local n=cost(i,j);if used+n>head then break end
+  used=used+n;i=j+1
+ end
+ local j=#s
+ while j>=i do
+  local start=j
+  while start>i and s:byte(start)>=128 and s:byte(start)<192 do start=start-1 end
+  local n=cost(start,j);if used+n>budget then break end
+  used=used+n;j=start-1
+ end
+ return s:sub(1,i-1)..mark..s:sub(j+1)
+end
+local function storedChat(typ,text)
+ if A.IsPartyChat(typ) then return A.FitPartyText(text,8192) end
+ return A.Cut(text,240)
+end
+-- A reaction can stay visible without creating an automatic turn. Match whole
+-- tokens only: Lua 5.1 byte patterns cannot safely put Chinese in a [...] set.
+local acknowledgements={["好"]=true,["好的"]=true,["嗯"]=true,["嗯嗯"]=true,["哦"]=true,
+ ["哦哦"]=true,["收到"]=true,["知道了"]=true,["明白了"]=true,["谢谢"]=true,["谢啦"]=true}
+local function partyReaction(text,previous)
+ local t=text:gsub("%s",""):gsub("　",""):gsub("。",""):gsub("…",""):gsub("．",""):gsub("%.","")
+ if t=="" then return true end
+ if not previous or not (previous.outgoing or previous.afterSelf) then return false end
+ t=t:gsub("！",""):gsub("!","")
+ return acknowledgements[t] or (t:find("哈哈",1,true) and t:gsub("哈","")=="") or false
+end
 function A.Chat(event,text,name,_,_,_,_,_,number,channelName,_,lineID,guid,bnSenderID)
  local typ=norm(event:gsub("CHAT_MSG_","")); if not types[typ] then return end
  if not readable(text) or not readable(name) or not readable(guid) or not readable(lineID) then A.whisperDiagnostic="私聊内容受客户端保护，未读取";A.whisperDirty=true;return end
@@ -261,7 +334,12 @@ function A.Chat(event,text,name,_,_,_,_,_,number,channelName,_,lineID,guid,bnSen
  if not c then c={key=key,type=typ,name=typ=="CHANNEL" and tostring(number).."."..baseName or typ=="WHISPER" and "悄悄话 · "..name or types[typ],baseName=baseName,number=tonumber(number),target=typ=="WHISPER" and name or nil,messages={}}; A.channels[key]=c; A.order[#A.order+1]=key end
  if type(lineID)=="number" and lineID>0 then if c.lastWhisperLineID==lineID then return end;c.lastWhisperLineID=lineID end
  A.sequence=A.sequence+1
- local m={speaker=clean(name),text=A.Cut(text,240),seq=A.sequence,key=key,label=c.name}
+ local m={speaker=clean(name),text=storedChat(typ,text),seq=A.sequence,key=key,label=c.name}
+ if A.IsPartyChat(typ) then
+  local previous=c.messages[#c.messages]
+  m.passive=partyReaction(text,previous)
+  m.afterSelf=m.passive and previous and (previous.outgoing or previous.afterSelf) or false
+ end
  c.messages[#c.messages+1]=m; if #c.messages>40 then table.remove(c.messages,1) end
  if A.db.selected[key] and (not A.db.targetKey or A.db.targetKey==key) then A.current=key end
  if privateType(typ) then
@@ -537,8 +615,25 @@ function A.Generate(key,automatic,prompt,mode,eventKind)
  if GetTime()-A.lastBridge>75 or A.lastBridge==0 then A.State("OFFLINE","助手未连接或已暂停"); return end
  if automatic then local ok,why=A.AllowAuto(); if not ok then A.detail=why; A.Refresh(); return end; A.db.lastAttempt=time() end
  local recent=A.ContextFor(c); local last=prompt and {speaker="场景提示",text=prompt} or c.messages[#c.messages]
- if mode=="public" then recent=A.PublicContext(c) end
- if mode=="whisper" or mode=="public" then
+ if mode=="public" or (not prompt and A.IsPartyChat(c.type)) then recent=A.PublicContext(c,mode=="public") end
+ if not prompt and not automatic and (not mode or mode=="reply") then
+  -- Manual generation answers an incoming turn in this channel's visible context.
+  -- Keep our actual replies in recent, but never use them as the question.
+  last=nil
+  for i=#recent,1,-1 do if not recent[i].outgoing then last=recent[i];break end end
+  if not last then
+   A.pending=nil;A.prepared=nil
+   A.State("IDLE","当前频道最近上下文没有其他人的消息；可输入场景提示主动发言")
+   return
+  end
+ end
+ if mode=="public" and A.IsPartyChat(c.type) then
+  -- A follow-up ellipsis must neither replace an unanswered question nor
+  -- revive our own answer. Use the same filtered turns as the request.
+  last=nil
+  for i=#recent,1,-1 do if not recent[i].outgoing then last=recent[i];break end end
+  if not last then A.publicJobs[c.key]=nil;return end
+ elseif mode=="whisper" or mode=="public" then
   -- An outgoing ACK can arrive after the next question. Use the latest incoming turn, not the ACK.
   for i=#c.messages,1,-1 do if not c.messages[i].outgoing and (mode~="public" or not A.IgnorePublicMessage(c,c.messages[i].text)) then last=c.messages[i];break end end
  end
@@ -875,8 +970,10 @@ end
 -- Contextual public chat: selected destinations only, one batch per channel.
 -- Quiet time merges a burst; it is not a post-send cooldown or hourly quota.
 A.publicJobs={};A.publicTicket=0;A.publicReceived=0
-function A.PublicContext(c)
- local all={};for _,m in ipairs(c.messages) do if not A.IgnorePublicMessage(c,m.text) then all[#all+1]=m end end
+function A.PublicContext(c,automatic)
+ local all={};for _,m in ipairs(c.messages) do
+  if not (automatic and m.passive) and not A.IgnorePublicMessage(c,m.text) then all[#all+1]=m end
+ end
  local out=A.Array();for i=math.max(1,#all-7),#all do out[#out+1]=all[i] end;return out
 end
 function A.PublicCount() local n=0;for _ in pairs(A.publicJobs) do n=n+1 end;return n end
@@ -905,7 +1002,9 @@ end
 function A.QueuePublic(c)
  if not A.MasterAutoEnabled() then return end
  if not A.db.auto or not A.PublicRouteAllowed(c) then return end
- if A.IgnorePublicMessage(c,c.messages[#c.messages] and c.messages[#c.messages].text or "") then A.publicDiagnostic="插件播报及招募广告不自动接话";return end
+ local latest=c.messages[#c.messages]
+ if not latest or latest.outgoing or latest.passive then return end
+ if A.IgnorePublicMessage(c,latest.text) then A.publicDiagnostic="插件播报及招募广告不自动接话";return end
  A.publicReceived=A.publicReceived+1;c.publicRevision=(c.publicRevision or 0)+1
  local q=A.publicJobs[c.key]
  if not q then A.publicTicket=A.publicTicket+1;q={key=c.key,ticket=A.publicTicket,first=GetTime()};A.publicJobs[c.key]=q end
@@ -919,8 +1018,17 @@ function A.PublicOutgoing(typ,text,name,number,baseName)
  local ack=(p and p.channel==c and p.submitted and p.reply==text) or (uncertain and uncertain.reply==text)
  -- Actual outgoing context only; never trigger generation from ourselves.
  if c.publicOutgoing==text and GetTime()-(c.publicOutgoingAt or 0)<1 then return end
+ -- Client events may use "Name Realm"; identify our verified outgoing
+ -- party turns exactly as the player field does, without guessing peer names.
+ if A.IsPartyChat(typ) then
+  local n,r=UnitFullName("player")
+  if n and n~="" then
+   r=(r and r~="") and r or GetRealmName() or ""
+   name=n.."-"..r:gsub("%s","")
+  end
+ end
  c.publicOutgoing=text;c.publicOutgoingAt=GetTime();A.sequence=A.sequence+1
- c.messages[#c.messages+1]={speaker=clean(name),text=A.Cut(text,240),seq=A.sequence,key=key,label=c.name,outgoing=true}
+ c.messages[#c.messages+1]={speaker=clean(name),text=storedChat(typ,text),seq=A.sequence,key=key,label=c.name,outgoing=true}
  if #c.messages>40 then table.remove(c.messages,1) end
  if not ack then
   c.publicRevision=(c.publicRevision or 0)+1;A.publicJobs[key]=nil
@@ -974,7 +1082,7 @@ end)
 function A.GenerationProgress(p)
  local seconds=math.floor(GetTime()-p.created)
  if A.prepared and A.prepared.kind=="rx" then return "回复已接收，正在确认" end
- if A.receiverActive then return "正在接收 · "..#(A.receiverBuffer or "").." 字节 · 已等 "..seconds.." 秒" end
+ if A.receiverActive then return (GetCurrentKeyBoardFocus() and "等待输入结束 · " or "回传中 · ")..#(A.receiverBuffer or "").." 字节 · 已等 "..seconds.." 秒" end
  if A.bridgeError and A.bridgeError~="" then return "回传待恢复 · 已等 "..seconds.." 秒；无需重连" end
  return "等待生成或回传 · 已等 "..seconds.." 秒；可点丢弃取消"
 end

@@ -80,7 +80,7 @@ internal sealed class TrayContext : ApplicationContext
     string waitReason="", lastReadState="", lastWhisperState="";
     readonly ConnectionGate connection = new();
     readonly BridgeSessionReadiness sessionReady = new();
-    string session = "", lastStatus = "", keywordsSession = "";
+    string session = "", lastStatus = "", keywordsSession = "", activeCharacter = "";
     DateTime nextPing = DateTime.MinValue;
     Job? job;
     sealed class Job(string key, Reply? reply, DateTime created)
@@ -107,12 +107,12 @@ internal sealed class TrayContext : ApplicationContext
         tray.ContextMenuStrip = menu;
         // No user-facing/global shortcut; generate via existing buttons only.
         timer.Interval = c.pollMs; timer.Tick += async (_, _) => await Tick(); timer.Start();
-        Program.Log("startup", new { c.character, hotkeyRegistered=false, keyboardTransport="unmodified_only", inputGuard=true, c.paused });
+        Program.Log("startup", new { c.character, c.characterWhitelist, hotkeyRegistered=false, keyboardTransport="unmodified_only", inputGuard=true, c.paused });
     }
     async Task<bool> Command(Packet p, string text, bool matchRequest = false)
     {
         try {
-            bool ok = await Native.Command(c, p.session, text, ()=>!c.paused&&!shutdown&&!connection.Faulted, matchRequest ? p.requestId : null);
+            bool ok = await Native.Command(c.PinCharacter(p.player), p.session, text, ()=>!c.paused&&!shutdown&&!connection.Faulted, matchRequest ? p.requestId : null);
             if (ok) Program.Log("bridge_acknowledged", new { p.Key, command = text.Split(' ')[0] });
             return ok;
         } catch(BridgeAttemptException ex) {
@@ -157,11 +157,17 @@ internal sealed class TrayContext : ApplicationContext
             if(readState!=lastReadState){lastReadState=readState;Program.Log("connection_diagnostic",new{reason=Native.LastReadDiagnostic,player=Native.LastDecodedPlayer,paused=c.paused});}
             if (read == null) { ObserveWait(null,Native.LastReadDiagnostic); tray.Text = Native.LastReadDiagnostic=="character_mismatch" ? "大肥鱼 · 角色不匹配" : "大肥鱼 · 等待游戏前台/像素桥"; return; }
             var p = read.Value.packet;
+            if(activeCharacter!=p.player) {
+                activeCharacter=p.player;job=null;generateRequested=false;deliveryWaiting=false;
+                session="";keywordsSession="";waitReason="";lastStatus="";nextPing=DateTime.MinValue;
+                connection.ClearFault();
+                Program.Log("character_selected",new{player=p.player,p.session});
+            }
             if(p.professionBusy){deliveryWaiting=false;ObserveWait(p,"profession_window_open");tray.Text="大肥鱼 · 制作期间不生成、不回传";return;}
             deliveryWaiting=p.status=="GENERATING" || (p.status=="READY" && p.automatic && p.auto && !p.submitted);
             // Read-only observation continues while paused; ONLY a new panel click may resume.
             if(!BridgeInputPolicy.Supported(p)){tray.Text=c.paused?"大肥鱼 · 已手动暂停":"大肥鱼 · 请更新插件并 /reload";return;}
-            if(!sessionReady.Ready(p.session,Environment.TickCount64)){tray.Text="大肥鱼 · 等待重载后的会话稳定";return;}
+            if(!sessionReady.Ready(p.player+"\n"+p.session,Environment.TickCount64)){tray.Text="大肥鱼 · 等待重载后的会话稳定";return;}
             if(connection.ObserveReconnect(p.session,p.reconnectNonce)) {
                 bool wasPaused=c.paused;c.paused=false;connection.ClearFault();pause.Text="暂停";
                 job=null;generateRequested=false;nextPing=DateTime.MinValue;keywordsSession="";

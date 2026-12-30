@@ -3,7 +3,8 @@ namespace WhaleChat;
 internal static class BridgeFlow
 {
     internal static int MaxChunkChars(int alphabetSize)=>alphabetSize switch {2=>4,4=>8,8=>10,_=>throw new InvalidDataException("Invalid alphabet size")};
-    internal static bool StateMatches(Packet? p,Packet source,int nonce)=>p!=null&&p.session==source.session&&p.requestId==source.requestId&&p.bridgeRevision==2&&p.receiverNonce==nonce&&!p.typing&&!p.professionBusy&&p.bindingsReady&&p.bridgeTransport==source.bridgeTransport&&p.bridgeDataKeys.SequenceEqual(source.bridgeDataKeys)&&p.bridgeOpenKey==source.bridgeOpenKey&&p.bridgeExecuteKey==source.bridgeExecuteKey&&p.bridgeOpenMods==source.bridgeOpenMods&&p.bridgeExecuteMods==source.bridgeExecuteMods;
+    internal static bool SameTransfer(Packet? p,Packet source,int nonce)=>p!=null&&p.session==source.session&&p.requestId==source.requestId&&p.bridgeRevision==2&&p.receiverNonce==nonce&&p.bindingsReady&&p.bridgeTransport==source.bridgeTransport&&p.bridgeDataKeys.SequenceEqual(source.bridgeDataKeys)&&p.bridgeOpenKey==source.bridgeOpenKey&&p.bridgeExecuteKey==source.bridgeExecuteKey&&p.bridgeOpenMods==source.bridgeOpenMods&&p.bridgeExecuteMods==source.bridgeExecuteMods;
+    internal static bool StateMatches(Packet? p,Packet source,int nonce)=>SameTransfer(p,source,nonce)&&!p!.typing&&!p.professionBusy;
     internal static bool CanWrite(Packet p,int length,int checksum,bool keysClear)=>p.receiverOpen&&p.receiverLength==length&&p.receiverProgressChecksum==checksum&&keysClear;
     internal static (ushort key,bool up)[] Strokes(string chunk,BridgeKey[] slots,bool extended)
     {
@@ -23,6 +24,7 @@ internal static class BridgeFlow
         if(!text.StartsWith("DFY4;",StringComparison.Ordinal)||!text.EndsWith('!')||text.Length>480||text.Any(ch=>ch<32||ch>126))
             throw new InvalidDataException("Invalid envelope");
         if(source.bridgeRevision!=2||!BridgeInputPolicy.Extended(source))throw new InvalidDataException("Flow-controlled addon required");
+        if(source.receiverCursorVersion==1) {await ResumableBridgeFlow.Transfer(text,source,read,keysClear,enabled,write,delay,progress,inputInterrupted);return;}
         int nonce=int.Parse(text.Split(';')[2]),length=0,sum=0;
         async Task WaitFor(Func<Packet,bool> predicate,string stage)
         {

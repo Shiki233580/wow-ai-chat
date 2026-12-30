@@ -11,6 +11,7 @@ internal static class Tests
         var checks = new List<object>();
         Directory.CreateDirectory(Path.Combine(root, "verification"));
         void Check(string name, bool pass) { checks.Add(new { name, pass }); File.WriteAllText(Path.Combine(root,"verification","transport-progress.json"),JsonSerializer.Serialize(checks)); if (!pass) throw new Exception("FAIL: " + name); }
+        CharacterBindingTests.Run(Check);
         await DeliveryFlowTests.Run(Check);
         await BridgeRecoveryTests.Run(Check);
         InputGuardTests.Run(Check);
@@ -85,8 +86,9 @@ internal static class Tests
         Check("BN draft memory isolates account IDs in same session",ChatApi.MemoryScope(new Config(),new Packet{channel="BN_WHISPER",target="401",session="one"})!=ChatApi.MemoryScope(new Config(),new Packet{channel="BN_WHISPER",target="402",session="one"}));
         var structuralHistory=new[]{"行吧，今天总算让我赶上热闹。"};
         string structuralFirst="行吧，背包快被杂物挤爆了。",structuralSecond="哼，这热闹正合我意。";
-        Check("structural rule detects repeated opening despite low character score",EventVariation.NeedsRewrite(structuralFirst,structuralHistory)&&EventVariation.Score(structuralFirst,structuralHistory)<.68);
-        Check("rewrite selection honors structural rule not only character similarity",EventVariation.Choose(structuralFirst,structuralSecond,structuralHistory)==structuralSecond);
+        Check("shared casual opening alone does not force a rewrite",!EventVariation.NeedsRewrite(structuralFirst,structuralHistory)&&EventVariation.Score(structuralFirst,structuralHistory)<.68);
+        string preferred=EventVariation.Score(structuralSecond,structuralHistory)<EventVariation.Score(structuralFirst,structuralHistory)?structuralSecond:structuralFirst;
+        Check("optional rewrite selection compares whole sentence similarity",EventVariation.Choose(structuralFirst,structuralSecond,structuralHistory)==preferred);
         Check("event instructions forbid inventing reward comparison and unseen journey",ChatApi.TaskInstruction(new Packet{generationMode="event"}).Contains("只知道接取就不编造跑腿过程")&&ChatApi.TaskInstruction(new Packet{generationMode="event"}).Contains("未提供时不判断"));
         var visiblePacket=PixelCodec.Encode("{\"session\":\"occlusion-test\"}");
         using(var surface=PixelCodec.Render(visiblePacket)) {

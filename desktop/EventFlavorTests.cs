@@ -12,11 +12,14 @@ internal static class EventFlavorTests
   p.reply+="错";check("different preview not falsely acknowledged",!DeliveryRecovery.ReplyObserved(p,result));
   foreach(var raw in new[]{"…",new string('哼',30),"哼，还不错。才没高兴呢。"}) {
    calls=0;var r=await new ChatApi(new Config(),(_,_)=>{},null,(_,_)=>{calls++;return Task.FromResult(raw);}).Generate(P());
-   check("one valid flavor no extra request "+raw,calls==1&&r.text!="…"&&r.text.EnumerateRunes().Count()<=24&&!r.text.Contains("才没高兴"));
+   // Current contract deliberately skips unavailable flavor instead of inventing
+   // a canned comment. Keep that behavior; accept the configured 40-char header flavor.
+   string expected=raw=="…"?"…":raw.StartsWith("哼，还不错。")?"哼，还不错。":raw;
+   check("flavor preserves silence or first complete sentence without retry "+raw,calls==1&&r.text==expected&&r.text.EnumerateRunes().Count()<=40&&!r.text.Contains("才没高兴"));
   }
   foreach(Exception ex in new Exception[]{new HttpRequestException("fixture"),new InvalidDataException("fixture"),new TaskCanceledException("deadline")}) {
    calls=0;bool logged=false;var r=await new ChatApi(new Config(),(k,_)=>logged|=k=="event_flavor_unavailable",null,(_,_)=>{calls++;throw ex;}).Generate(P());
-   check("API failure one local flavor "+ex.GetType().Name,calls==1&&logged&&r.text=="哼，这趟没白忙。");
+   check("API failure skips flavor without invented canned reply "+ex.GetType().Name,calls==1&&logged&&r.text=="…");
   }
   using var cancel=new CancellationTokenSource();cancel.Cancel();bool stopped=false;
   try{await new ChatApi(new Config(),(_,_)=>{},null,(_,ct)=>{ct.ThrowIfCancellationRequested();return Task.FromResult("…");}).Generate(P(),cancel.Token);}catch(OperationCanceledException){stopped=true;}

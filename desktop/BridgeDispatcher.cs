@@ -93,13 +93,17 @@ internal sealed class BridgeDispatcher(IBridgePort port)
         if(initial==null||!Same(initial,session,request)||initial.professionBusy||initial.typing||!port.KeysUp) return false;
         // A previous attempt owns no live cursor here. Reset its partial stream explicitly; never append blindly.
         int initialNonce=initial.receiverNonce;
+        var saved=initialNonce>0?BridgeEnvelope.Create(session,initialNonce,command):default;
+        bool prepared=initial.receiverCursorVersion==1&&initialNonce>0&&!initial.receiverOpen&&initial.bridgeReadyNonce==initialNonce&&initial.bridgeReadyChecksum==saved.checksum&&string.IsNullOrEmpty(initial.bridgeError);
         bool alreadyOpen=initial.receiverOpen && initial.receiverLength==0 && string.IsNullOrEmpty(initial.bridgeError);
-        if(!alreadyOpen) await port.OpenReceiver(openKey,openMods);
-        var ready=await Wait(session,request,p=>p.receiverOpen&&(alreadyOpen?p.receiverNonce==initialNonce:p.receiverNonce>initialNonce),"open_receiver",alreadyOpen?null:initialNonce);
+        if(!alreadyOpen&&!prepared) await port.OpenReceiver(openKey,openMods);
+        var ready=prepared?initial:await Wait(session,request,p=>p.receiverOpen&&(alreadyOpen?p.receiverNonce==initialNonce:p.receiverNonce>initialNonce),"open_receiver",alreadyOpen?null:initialNonce);
         int nonce=ready.receiverNonce;
         var envelope=BridgeEnvelope.Create(session,nonce,command);
-        await Wait(session,request,p=>!p.typing&&!p.professionBusy&&p.receiverOpen&&p.receiverNonce==nonce&&port.KeysUp,"before_data");
-        await port.TypeReceiver(envelope.text);
+        if(!prepared) {
+         await Wait(session,request,p=>!p.typing&&!p.professionBusy&&p.receiverOpen&&p.receiverNonce==nonce&&port.KeysUp,"before_data");
+         await port.TypeReceiver(envelope.text);
+        }
         await Wait(session,request,p=>!p.typing&&p.bridgeReadyNonce==nonce&&p.bridgeReadyChecksum==envelope.checksum,"prepare_payload");
         await Wait(session,request,p=>!p.typing&&!p.professionBusy&&p.receiverNonce==nonce&&p.bridgeReadyNonce==nonce&&p.bridgeReadyChecksum==envelope.checksum&&port.KeysUp,"before_execute");
         executionStarted=true; // Conservative: a native call can partially succeed.

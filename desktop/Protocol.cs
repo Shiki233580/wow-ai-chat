@@ -22,6 +22,9 @@ public sealed class Packet
     public int protocol { get; set; }
     public int replyMaxChars { get; set; } = 30;
     public int reconnectNonce { get; set; }
+    public int receiverCursorVersion { get; set; }
+    public int receiverDigits { get; set; }
+    public int receiverPartial { get; set; }
     public int receiverLength { get; set; }
     public int receiverProgressChecksum { get; set; }
     public int bridgeRevision { get; set; }
@@ -65,6 +68,7 @@ public sealed class Packet
     public int whisperReceivedBN { get; set; }
     public string generationMode { get; set; } = "reply";
     public ChatLine[] recent { get; set; } = [];
+    public string[] partyNames { get; set; } = [];
     public string Key => session + ":" + requestId;
 }
 
@@ -150,7 +154,7 @@ internal static class Native
         using (var g = Graphics.FromImage(b)) g.CopyFromScreen(p.x, p.y, 0, 0, b.Size, CopyPixelOperation.SourceCopy);
         if (saveImage != null) b.Save(saveImage, ImageFormat.Png);
         var data = PixelCodec.Decode(b); if (data == null) { LastReadDiagnostic="pixel_calibration_or_checksum_failed"; return null; }
-        try { var packet = JsonSerializer.Deserialize<Packet>(data); LastDecodedPlayer=packet?.player; if (packet == null || packet.player != c.character) { LastReadDiagnostic="character_mismatch"; return null; } InputGuard?.Observe(packet,h);LastReadDiagnostic="decoded"; return (h, packet); } catch { LastReadDiagnostic="packet_json_invalid"; return null; }
+        try { var packet = JsonSerializer.Deserialize<Packet>(data); LastDecodedPlayer=packet?.player; if (packet == null || !CharacterBinding.Allows(c,packet.player)) { LastReadDiagnostic="character_mismatch"; return null; } InputGuard?.Observe(packet,h);LastReadDiagnostic="decoded"; return (h, packet); } catch { LastReadDiagnostic="packet_json_invalid"; return null; }
     }
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
     static INPUT Key(ushort vk, bool up = false)
@@ -212,7 +216,7 @@ internal static class Native
                 InputStrokes(events);
             },()=>Task.Delay(BridgeTiming.AckPollMs),
             (nonce,count,total,events)=>Program.Log("bridge_chunk",new{source.session,nonce,bytes=count,total,nativeEvents=events}),
-            ()=>InputGuard==null||InputGuard.Suppressed!=suppressed);
+            ()=>{long now=InputGuard?.Suppressed??suppressed;bool changed=InputGuard==null||now!=suppressed;suppressed=now;return changed;});
     }
     internal static Task<bool> Command(Config c, string session, string command, Func<bool> enabled, int? requestId = null) => new BridgeDispatcher(new NativeBridgePort(c,enabled)).Send(session,command,requestId);
 }

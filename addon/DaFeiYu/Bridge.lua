@@ -111,7 +111,7 @@ function A.OpenReceiver()
  if not A.db or not A.receiverFrame then return end
  if GetCurrentKeyBoardFocus() then A.State("OFFLINE","请先关闭当前输入框"); return end
  if not A.BindingsReady() then A.State("OFFLINE",A.bridgeError~="" and A.bridgeError or "空闲接收键位未就绪"); return end
- A.prepared=nil; A.bridgeNonce=A.bridgeNonce+1; A.receiverActive=true; A.receiverDeadline=GetTime()+4; A.bridgeError=""
+ A.prepared=nil; A.bridgeNonce=A.bridgeNonce+1; A.receiverActive=true; A.receiverDeadline=GetTime()+30; A.bridgeError=""
  A.bridgeRxDiagnostic="key_stream_opened"; A.receiverBuffer=""; A.receiverProgressChecksum=0; A.receiverHigh=nil; A.receiverDigitCount=0; A.Refresh()
 end
 local function receiveDiagnostic(reason,text)
@@ -136,7 +136,7 @@ function A.AcceptBridge(text)
  receiveDiagnostic("validated",text)
  local command=A.Unbase64(b64); local kind=command and command:match('^(%w+)')
  if not kind or not allowed[kind] or command:find('[%z\1-\31\127-\255]') then A.bridgeError="拒绝无效内部请求"; A.CloseReceiver(true); A.Refresh(); return false end
- A.prepared={nonce=tonumber(nonce),checksum=tonumber(sum),command=command,kind=kind,deadline=GetTime()+4}
+ A.prepared={nonce=tonumber(nonce),checksum=tonumber(sum),command=command,kind=kind,deadline=GetTime()+30}
  A.CloseReceiver(false); A.Refresh(); return true
 end
 function A.ExecuteBridge()
@@ -159,12 +159,14 @@ function A.ReceiveNibble(n)
  local radix=binary and 2 or 4;local digits=binary and 8 or 4
  if type(n)~='number' or n<0 or n>=radix or n%1~=0 then A.CloseReceiver(true);return end
  A.receiverHigh=(A.receiverHigh or 0)*radix+n;A.receiverDigitCount=(A.receiverDigitCount or 0)+1
+ if A.pending and A.status=="GENERATING" then A.pending.transportStarted=true end
+ A.receiverDeadline=GetTime()+30
  if A.receiverDigitCount<digits then return end
  value=A.receiverHigh;A.receiverHigh=nil;A.receiverDigitCount=0
  if value<32 or value>126 or #A.receiverBuffer>=480 then A.bridgeError="键流数据无效"; A.CloseReceiver(true); A.Refresh(); return end
  A.receiverBuffer=A.receiverBuffer..string.char(value)
  A.receiverProgressChecksum=(A.receiverProgressChecksum+value*#A.receiverBuffer)%65536
- A.receiverDeadline=GetTime()+4
+ A.receiverDeadline=GetTime()+30
  if value==33 then A.AcceptBridge(A.receiverBuffer)
  elseif #A.receiverBuffer%4==0 then A.Publish() end
 end

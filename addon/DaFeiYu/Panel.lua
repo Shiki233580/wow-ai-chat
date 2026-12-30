@@ -1,4 +1,46 @@
 local A=DFY
+-- Rurutia's chat-bar buttons use ChatFrame_OpenChat with an explicit slash command.
+-- Observe that public selection without changing the input box, bindings or chat API.
+function A.FollowChatBarCommand(command)
+ if not A.db or (type(issecretvalue)=="function" and issecretvalue(command)) or type(command)~="string" then return end
+ local token=command:match("^%s*/([^%s]+)%s")
+ if not token then return end
+ token=token:lower()
+ local aliases={s="SAY",say="SAY",y="YELL",yell="YELL",g="GUILD",guild="GUILD",o="OFFICER",officer="OFFICER",p="PARTY",party="PARTY",ra="RAID",raid="RAID",i="INSTANCE_CHAT",instance="INSTANCE_CHAT",bg="INSTANCE_CHAT",battleground="INSTANCE_CHAT"}
+ local key=aliases[token]
+ local names={SAY="说",YELL="喊叫",GUILD="公会",OFFICER="官员",PARTY="小队",RAID="团队",INSTANCE_CHAT="副本队伍"}
+ if not key then
+  for typ in pairs(names) do
+   for i=1,10 do
+    local alias=_G["SLASH_"..typ..i]
+    if type(alias)=="string" and alias:lower()=="/"..token then key=typ;break end
+   end
+   if key then break end
+  end
+ end
+ if key then
+  if not A.channels[key] then
+   A.channels[key]={key=key,type=key,name=names[key],messages={}}
+   A.order[#A.order+1]=key
+  end
+ elseif token:match("^%d+$") and type(GetChannelName)=="function" then
+  local number=tonumber(token)
+  local ok,id,name=pcall(GetChannelName,number)
+  if not ok or type(id)~="number" or id<=0 or id~=number or type(name)~="string" or name=="" then return end
+  key="CHANNEL:"..id..":"..name
+  if not A.channels[key] then
+   A.channels[key]={key=key,type="CHANNEL",name=id.."."..name,number=id,baseName=name,messages={}}
+   A.order[#A.order+1]=key
+  end
+ else return end -- Whisper, reply, macros and utility buttons never redirect public speech.
+ if A.current==key and A.db.targetKey==key and A.db.selected[key] then return end
+ A.DockSelectChannel(key,false)
+ A.detail="跟随聊天按钮："..A.channels[key].name
+ A.Refresh()
+end
+if type(hooksecurefunc)=="function" and type(ChatFrame_OpenChat)=="function" then
+ hooksecurefunc("ChatFrame_OpenChat",function(command) A.FollowChatBarCommand(command) end)
+end
 local function json(v)
  if type(v)=="string" then return '"'..v:gsub('\\','\\\\'):gsub('"','\\"'):gsub('\n','\\n'):gsub('\r','\\r'):gsub('\t','\\t')..'"' end
  if type(v)=="number" then return tostring(v) end
@@ -186,14 +228,73 @@ function A.Render()
  local txt=table.concat(lines,"\n"); if A.context:GetText()~=txt then A.context:SetText(txt); A.context:SetHeight(math.max(160,math.ceil(#txt/math.max(20,(A.frame:GetWidth()-60)/9))*18+#lines*18)); A.context:SetCursorPosition(0) end
  local p=A.pending; local r=p and p.reply or ""; if A.reply:GetText()~=r and not A.reply:HasFocus() then A.reply:SetText(r) end
  A.autoButton.label:SetText(A.MasterAutoEnabled() and "自动总控：开" or "自动总控：关")
- A.statusLabel:SetText(A.status.." · "..(A.bridgeInitError or (A.status=="OFFLINE" and A.bridgeError and A.bridgeError~="") and A.bridgeError or A.detail)..(A.uiFeedback and ("\n"..A.uiFeedback) or ""))
+ A.statusLabel:SetText((A.status=="GENERATING" and A.pending and A.pending.transportStarted and "RETURNING" or A.status).." · "..(A.bridgeInitError or (A.status=="OFFLINE" and A.bridgeError and A.bridgeError~="") and A.bridgeError or A.detail)..(A.uiFeedback and ("\n"..A.uiFeedback) or ""))
  A.targetLabel:SetText("目标："..(p and p.channel.name or A.current and A.channels[A.current].name or "未选择"))
+end
+-- Snapshot once per request, never on every bridge refresh. Only include
+-- literal mentions in this conversation, not an entire list of group members.
+local function mentionedPartyNames(p)
+ local names,seen=A.Array(),{}
+ local function unitName(unit)
+  if type(UnitExists)=="function" then
+   local exists=UnitExists(unit)
+   if (issecretvalue and issecretvalue(exists)) or not exists then return end
+  end
+  local name=UnitFullName(unit)
+  if (issecretvalue and issecretvalue(name)) or type(name)~="string" or name=="" then return end
+  return name
+ end
+ for i=1,4 do
+  local ok,name=pcall(unitName,"party"..i)
+  if ok and name and not seen[name] then
+   seen[name]=true
+   for _,m in ipairs(p.recent) do
+    if not m.outgoing and m.text:find(name,1,true) then
+     names[#names+1]=name;break
+    end
+   end
+  end
+ end
+ return names
+end
+-- text already carries the focus turn. Keep earlier context whole, newest first
+-- for allocation only; the outgoing JSON transcript stays in chronological order.
+local function partyPacket(v,p)
+ local limit=6136
+ if not p.partyNames then p.partyNames=mentionedPartyNames(p) end
+ if #p.partyNames>0 then v.partyNames=p.partyNames end
+ local last=#p.recent
+ if p.recent[last]==p.last then last=last-1 end
+ v.text="";v.contextClipped=true
+ local left=limit-#json(v)
+ v.text=A.FitPartyText(p.last.text,left)
+ local clipped=v.text~=p.last.text
+ left=left-(#json(v.text)-2)
+ for i=last,1,-1 do
+  local m=p.recent[i]
+  local row={speaker=A.Cut(m.speaker,40),text=m.text}
+  local comma=#v.recent>0 and 1 or 0
+  local size=#json(row)+comma
+  if size>left then
+   clipped=true
+   local bytes=left-(size-(#json(row.text)-2))
+   if bytes>=48 then
+    row.text=A.FitPartyText(row.text,bytes)
+    table.insert(v.recent,1,row)
+   end
+   break
+  end
+  table.insert(v.recent,1,row);left=left-size
+ end
+ if not clipped then v.contextClipped=nil end
+ return json(v)
 end
 function A.Packet()
  local p=A.pending; local n,r=UnitFullName("player"); n=n or ""; r=(r and r~="") and r or GetRealmName() or ""
  local v={session=A.session,player=n.."-"..r:gsub("%s",""),status=A.status,detail=A.detail,typing=GetCurrentKeyBoardFocus()~=nil,auto=A.AutoEnabled(p) or false,requestId=p and p.id or 0,submitted=p and p.submitted or false,confirmed=p and p.confirmed or false}
  v.inputGuardVersion=1;v.inputSample=math.floor(GetTime()*4)
  v.addonVersion=A.version;v.bridgeFontDiagnostic=A.bridgeFontDiagnostic or "";v.publicDiagnostic=A.publicDiagnostic or "";v.publicQueued=A.PublicCount();v.publicReceived=A.publicReceived;v.whisperAuto=A.MasterAutoEnabled() and A.db.whisperAuto==true;v.sendUnconfirmed=A.UnconfirmedCount();v.whisperDiagnostic=A.whisperDiagnostic or "";v.whisperQueued=A.WhisperCount();v.whisperReceivedBN=A.whisperReceived and A.whisperReceived.BN_WHISPER or 0
+ v.receiverCursorVersion=1;v.receiverDigits=A.receiverActive and (A.receiverDigitCount or 0) or 0;v.receiverPartial=A.receiverActive and (A.receiverHigh or 0) or 0
  v.bridgeRevision=2; v.receiverProgressChecksum=A.receiverProgressChecksum or 0; v.craftGuardVersion=1; v.professionBusy=A.ProfessionBusy and A.ProfessionBusy() or false; v.protocol=8; v.replyMaxChars=48; v.bridgeTransport=A.bridgeTransport or "keys-v1"; v.bridgeDataKeys=A.bridgeDataKeys or A.Array(); v.bridgeRxDiagnostic=A.bridgeRxDiagnostic or ""; v.receiverLength=A.receiverActive and #(A.receiverBuffer or "") or 0; v.bridgeOpenMods=A.bridgeOpenMods or 0; v.bridgeExecuteMods=A.bridgeExecuteMods or 0; v.reconnectNonce=A.reconnectNonce or 0; v.bridgeOpenKey=A.bridgeOpenKey or 0; v.bridgeExecuteKey=A.bridgeExecuteKey or 0; v.combat=InCombatLockdown() and true or false; v.bindingsReady=A.BindingsReady and A.BindingsReady() or false
  v.receiverOpen=A.receiverActive or false
  v.receiverNonce=A.bridgeNonce or 0; v.bridgeAck=A.bridgeAck or 0; v.bridgeAckChecksum=A.bridgeAckChecksum or 0; v.bridgeError=A.bridgeError or ""
@@ -201,6 +302,9 @@ function A.Packet()
  if p then v.worldState=p.worldState;v.eventReply=p.eventReply or "";v.eventFlavor=p.eventFlavor or false;v.replyPrefix=A.ReplyPrefix(p.channel);v.eventKind=p.eventKind or "";v.generationMode=p.mode or "reply"; v.reply=p.reply or ""; v.automatic=p.automatic or false; v.channel=p.channel.type; v.target=p.channel.target or ""; v.channelNumber=p.channel.number or 0 end
  if p and A.status=="GENERATING" then
   v.speaker=p.last.speaker; v.text=p.last.text; v.recent=A.Array()
+  if A.IsPartyChat(v.channel) and (v.generationMode=="reply" or v.generationMode=="public") then
+   return partyPacket(v,p)
+  end
   for _,m in ipairs(p.recent) do v.recent[#v.recent+1]={speaker=A.Cut(m.speaker,40),text=A.Cut(m.text,120)} end
  end
  local encoded=json(v)
@@ -374,14 +478,14 @@ function A.RenderChatDock()
  A.dockSignalAuto.label:SetText(A.AutoOptionLabel("信号",A.db.signalAuto))
  if A.dockPublicAuto then A.dockPublicAuto.label:SetText(A.AutoOptionLabel("频道",A.db.auto));A.dockWaterThanks.label:SetText(A.AutoOptionLabel("感谢",A.db.waterThanksAuto));A.dockActivities.label:SetText(A.AutoOptionLabel("事件",A.db.activityAuto)) end
  A.dockSignalStatus:SetText(A.Cut(A.signalDiagnostic or (A.signalEventAvailable and "等待自己的信号" or "客户端不支持信号事件"),18))
- A.dockGenerate.label:SetText(A.status=="GENERATING" and "生成中" or (p and p.reply and not p.confirmed and "重生成" or "生成"))
+ A.dockGenerate.label:SetText(A.status=="GENERATING" and (p and p.transportStarted and "回传中" or "生成中") or (p and p.reply and not p.confirmed and "重生成" or "生成"))
  local ready=A.status=="READY" and p and p.reply and not p.submitted
  if ready then A.dockSend:Enable(); A.dockSend:SetAlpha(1) else A.dockSend:Disable(); A.dockSend:SetAlpha(.45) end
  local reply=p and p.reply or ""
  if reply~="" and A.dockSeenReply~=p.id then A.dockSeenReply=p.id; A.db.dockExpanded=true end
  if not A.dockDraft:HasFocus() and A.dockDraft:GetText()~=reply then A.dockDraft:SetText(reply) end
  local detail=A.bridgeInitError or (A.status=="OFFLINE" and A.bridgeError and A.bridgeError~="") and A.bridgeError or A.detail
- A.dockStatus:SetText(A.status.." · "..A.Cut(detail or "",42).." · "..(A.MasterAutoEnabled() and "总控开" or "总控关/仅手动")..(A.WhisperCount()>0 and ("("..A.WhisperCount()..")") or ""))
+ A.dockStatus:SetText((A.status=="GENERATING" and A.pending and A.pending.transportStarted and "RETURNING" or A.status).." · "..A.Cut(detail or "",42).." · "..(A.MasterAutoEnabled() and "总控开" or "总控关/仅手动")..(A.WhisperCount()>0 and ("("..A.WhisperCount()..")") or ""))
  A.dockCaption:SetText(reply~="" and ((p and p.confirmed and "已发送 → " or p and p.submitted and "确认中 → " or "待发送 → ")..(replyTarget and replyTarget.name or "未选择")) or "AI 回复会显示在这里；不会填入普通聊天输入框")
  A.dockToggle.label:SetText(A.db.dockExpanded and "AI -" or "AI +")
  A.LayoutChatDock(); A.RenderDockChannels()
